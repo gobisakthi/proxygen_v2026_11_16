@@ -1,0 +1,221 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ * All rights reserved.
+ *
+ * This source code is licensed under the BSD-style license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+#include <proxygen/httpserver/RequestHandlerAdaptor.h>
+
+#include <folly/Range.h>
+#include <proxygen/httpserver/RequestHandler.h>
+#include <proxygen/httpserver/ResponseBuilder.h>
+
+#include <string_view>
+
+namespace {
+// Not in the common header list, so addressed by name.
+constexpr std::string_view kExpect{"Expect"};
+} // namespace
+
+namespace proxygen {
+
+RequestHandlerAdaptor::RequestHandlerAdaptor(RequestHandler* requestHandler)
+    : ResponseHandler(requestHandler) {
+}
+
+void RequestHandlerAdaptor::setTransaction(HTTPTransaction* txn) noexcept {
+  txn_ = txn;
+
+  // We become that transparent layer
+  upstream_->setResponseHandler(this);
+}
+
+void RequestHandlerAdaptor::detachTransaction() noexcept {
+  if (upstream_) {
+    auto upstream = upstream_;
+    upstream_ = nullptr;
+    upstream->requestComplete();
+  }
+
+  // Otherwise we would have got some error call back and invoked onError
+  // on RequestHandler
+  delete this;
+}
+
+namespace {
+constexpr folly::StringPiece k100Continue{"100-continue"};
+} // namespace
+
+void RequestHandlerAdaptor::onHeadersComplete(
+    std::unique_ptr<HTTPMessage> msg) noexcept {
+  if (!upstream_) {
+    return;
+  }
+  if (msg->getHeaders().exists(kExpect) && !upstream_->canHandleExpect()) {
+    auto expectation = msg->getHeaders().getSingleOrEmpty(kExpect);
+    if (!k100Continue.equals(expectation, folly::AsciiCaseInsensitive())) {
+      setError(kErrorUnsupportedExpectation);
+
+      ResponseBuilder(this)
+          .status(417, "Expectation Failed")
+          .closeConnection()
+          .sendWithEOM();
+    } else {
+      ResponseBuilder(this).status(100, "Continue").send();
+    }
+  }
+
+  if (upstream_) {
+    upstream_->onRequest(std::move(msg));
+  }
+}
+
+void RequestHandlerAdaptor::onBody(std::unique_ptr<folly::IOBuf> c) noexcept {
+  if (!upstream_) {
+    return;
+  }
+  upstream_->onBody(std::move(c));
+}
+
+void RequestHandlerAdaptor::onChunkHeader(size_t /*length*/) noexcept {
+}
+
+void RequestHandlerAdaptor::onChunkComplete() noexcept {
+}
+
+void RequestHandlerAdaptor::onTrailers(
+    std::unique_ptr<HTTPHeaders> /*trailers*/) noexcept {
+  // XXX: Support trailers
+}
+
+void RequestHandlerAdaptor::onEOM() noexcept {
+  if (!upstream_) {
+    return;
+  }
+  upstream_->onEOM();
+}
+
+void RequestHandlerAdaptor::onUpgrade(UpgradeProtocol protocol) noexcept {
+  if (!upstream_) {
+    return;
+  }
+  upstream_->onUpgrade(protocol);
+}
+
+void RequestHandlerAdaptor::onError(const HTTPException& error) noexcept {
+  if (!upstream_) {
+    return;
+  }
+
+  if (error.getProxygenError() == kErrorTimeout) {
+    setError(kErrorTimeout);
+
+    if (!txn_->canSendHeaders()) {
+      sendAbort(folly::none);
+    } else {
+      ResponseBuilder(this)
+          .status(408, "Request Timeout")
+          .closeConnection()
+          .sendWithEOM();
+    }
+  } else if (error.getDirection() == HTTPException::Direction::INGRESS) {
+    setError(kErrorRead);
+
+    if (!txn_->canSendHeaders()) {
+      sendAbort(folly::none);
+    } else {
+      ResponseBuilder(this)
+          .status(400, "Bad Request")
+          .closeConnection()
+          .sendWithEOM();
+    }
+
+  } else {
+    setError(error.hasProxygenError() ? error.getProxygenError() : kErrorWrite);
+  }
+
+  // Wait for detachTransaction to clean up
+}
+
+void RequestHandlerAdaptor::onGoaway(ErrorCode code) noexcept {
+  if (!upstream_) {
+    return;
+  }
+  upstream_->onGoaway(code);
+}
+
+void RequestHandlerAdaptor::onEgressPaused() noexcept {
+  if (!upstream_) {
+    return;
+  }
+  upstream_->onEgressPaused();
+}
+
+void RequestHandlerAdaptor::onEgressResumed() noexcept {
+  if (!upstream_) {
+    return;
+  }
+  upstream_->onEgressResumed();
+}
+
+void RequestHandlerAdaptor::sendHeaders(HTTPMessage& msg) noexcept {
+  txn_->sendHeaders(msg);
+}
+
+void RequestHandlerAdaptor::sendChunkHeader(size_t len) noexcept {
+  txn_->sendChunkHeader(len);
+}
+
+void RequestHandlerAdaptor::sendBody(std::unique_ptr<folly::IOBuf> b) noexcept {
+  txn_->sendBody(std::move(b));
+}
+
+void RequestHandlerAdaptor::sendChunkTerminator() noexcept {
+  txn_->sendChunkTerminator();
+}
+
+void RequestHandlerAdaptor::sendEOM() noexcept {
+  txn_->sendEOM();
+}
+
+void RequestHandlerAdaptor::sendAbort(
+    folly::Optional<ErrorCode> errorCode) noexcept {
+  if (errorCode.has_value()) {
+    txn_->sendAbort(errorCode.value());
+  } else {
+    txn_->sendAbort();
+  }
+}
+
+void RequestHandlerAdaptor::refreshTimeout() noexcept {
+  txn_->refreshTimeout();
+}
+
+void RequestHandlerAdaptor::pauseIngress() noexcept {
+  txn_->pauseIngress();
+}
+
+void RequestHandlerAdaptor::resumeIngress() noexcept {
+  txn_->resumeIngress();
+}
+
+const wangle::TransportInfo& RequestHandlerAdaptor::getSetupTransportInfo()
+    const noexcept {
+  return txn_->getSetupTransportInfo();
+}
+
+void RequestHandlerAdaptor::getCurrentTransportInfo(
+    wangle::TransportInfo* tinfo) const {
+  txn_->getCurrentTransportInfo(tinfo);
+}
+
+void RequestHandlerAdaptor::setError(ProxygenError err) noexcept {
+  err_ = err;
+  auto upstream = upstream_;
+  upstream_ = nullptr;
+  upstream->onError(err);
+}
+
+} // namespace proxygen
