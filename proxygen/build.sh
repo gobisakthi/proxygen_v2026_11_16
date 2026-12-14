@@ -201,6 +201,18 @@ function synch_dependency_to_commit() {
   popd
 }
 
+function apply_folly_libevent_patch() {
+  local folly_dir="$1"
+  local patch_file="$BASE_DIR/../build/patches/folly/libevent-shim-compat.patch"
+  if [ ! -f "$patch_file" ]; then
+    return
+  fi
+  if patch -p1 -d "$folly_dir" -N --forward --dry-run < "$patch_file" >/dev/null 2>&1; then
+    patch -p1 -d "$folly_dir" -N --forward < "$patch_file"
+    echo -e "${COLOR_GREEN}Applied folly libevent compatibility patch${COLOR_OFF}"
+  fi
+}
+
 function setup_fmt() {
   FMT_DIR=$DEPS_DIR/fmt
   FMT_BUILD_DIR=$DEPS_DIR/fmt/build/
@@ -292,6 +304,7 @@ function setup_folly() {
     git clone https://github.com/facebook/folly.git "$FOLLY_DIR"
   fi
   synch_dependency_to_commit "$FOLLY_DIR" "$BASE_DIR"/../build/deps/github_hashes/facebook/folly-rev.txt
+  apply_folly_libevent_patch "$FOLLY_DIR"
   if [ "$PLATFORM" = "Mac" ]; then
     # Homebrew installs OpenSSL in a non-default location on MacOS >= Mojave
     # 10.14 because MacOS has its own SSL implementation.  If we find the

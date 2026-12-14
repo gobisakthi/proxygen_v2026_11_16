@@ -1,0 +1,34 @@
+diff --git a/folly/io/async/EventBase.cpp b/folly/io/async/EventBase.cpp
+index 741d78ad3..8a31c7c78 100644
+--- a/folly/io/async/EventBase.cpp
++++ b/folly/io/async/EventBase.cpp
+@@ -41,7 +41,9 @@
+ #include <folly/system/ThreadId.h>
+ #include <folly/system/ThreadName.h>
+ 
+-#if defined(__linux__) && !FOLLY_MOBILE
++// EPOLLET fast-path targets libevent 1.4.14b internal layout only; libevent 2.x
++// breaks compilation (opaque event_base + const timeval APIs).
++#if defined(__linux__) && !FOLLY_MOBILE && 0
+ #define FOLLY_USE_EPOLLET
+ 
+ #include <sys/epoll.h>
+diff --git a/folly/portability/Event.h b/folly/portability/Event.h
+index 322a3f9c7..5b0a54e01 100644
+--- a/folly/portability/Event.h
++++ b/folly/portability/Event.h
+@@ -21,7 +21,14 @@
+ #include <folly/portability/Windows.h>
+ #endif
+ 
++#if defined(_MSC_VER)
+ #include <event.h>
++#else
++// Prefer libevent 2.x; plain <event.h> may resolve to unrelated shims in /usr/local.
++#include <event2/event.h>
++#include <event2/event_struct.h>
++#include <event2/event_compat.h>
++#endif
+ 
+ #ifdef _MSC_VER
+ #include <event2/event_compat.h> // @manual
