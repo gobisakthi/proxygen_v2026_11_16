@@ -1,3 +1,4 @@
+root@va1ads392:/home/http/FCGI_ADSERVER/Build/proxygen-v2026_11_16/proxygen# cat build.sh 
 #!/usr/bin/env bash
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 # All rights reserved.
@@ -229,7 +230,8 @@ function setup_fmt() {
   cd "$FMT_BUILD_DIR" || exit
 
   cmake                                           \
-    -DCMAKE_PREFIX_PATH="$DEPS_DIR"               \
+    -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH_FOR_BUILD"               \
+    "${GLOG_CMAKE_ARGS[@]}"                       \
     -DCMAKE_INSTALL_PREFIX="$DEPS_DIR"            \
     -DCMAKE_BUILD_TYPE=RelWithDebInfo             \
     "$MAYBE_OVERRIDE_CXX_FLAGS"                   \
@@ -258,7 +260,8 @@ function setup_googletest() {
   cd "$GTEST_BUILD_DIR" || exit
 
   cmake                                           \
-    -DCMAKE_PREFIX_PATH="$DEPS_DIR"               \
+    -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH_FOR_BUILD"               \
+    "${GLOG_CMAKE_ARGS[@]}"                       \
     -DCMAKE_INSTALL_PREFIX="$DEPS_DIR"            \
     -DCMAKE_BUILD_TYPE=RelWithDebInfo             \
     ..
@@ -285,7 +288,8 @@ function setup_zstd() {
   cd "$ZSTD_BUILD_DIR" || exit
   cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo           \
     -DBUILD_TESTS=OFF                               \
-    -DCMAKE_PREFIX_PATH="$ZSTD_INSTALL_DIR"         \
+    -DCMAKE_PREFIX_PATH="$GLOG_ROOT;$ZSTD_INSTALL_DIR"         \
+    "${GLOG_CMAKE_ARGS[@]}"                       \
     -DCMAKE_INSTALL_PREFIX="$ZSTD_INSTALL_DIR"      \
     ${CMAKE_EXTRA_ARGS[@]+"${CMAKE_EXTRA_ARGS[@]}"} \
     ..
@@ -333,7 +337,8 @@ function setup_folly() {
   fi
 
   cmake                                           \
-    -DCMAKE_PREFIX_PATH="$DEPS_DIR"               \
+    -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH_FOR_BUILD"               \
+    "${GLOG_CMAKE_ARGS[@]}"                       \
     -DCMAKE_INSTALL_PREFIX="$DEPS_DIR"            \
     -DCMAKE_BUILD_TYPE=RelWithDebInfo             \
     -DBUILD_TESTS=OFF                             \
@@ -371,7 +376,8 @@ function setup_fizz() {
   fi
 
   cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo       \
-    -DCMAKE_PREFIX_PATH="$DEPS_DIR"             \
+    -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH_FOR_BUILD"             \
+    "${GLOG_CMAKE_ARGS[@]}"                       \
     -DCMAKE_INSTALL_PREFIX="$DEPS_DIR"          \
     -DBUILD_TESTS=OFF                           \
     -DBUILD_EXAMPLES=OFF                        \
@@ -406,7 +412,8 @@ function setup_wangle() {
   fi
 
   cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo       \
-    -DCMAKE_PREFIX_PATH="$DEPS_DIR"             \
+    -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH_FOR_BUILD"             \
+    "${GLOG_CMAKE_ARGS[@]}"                       \
     -DCMAKE_INSTALL_PREFIX="$DEPS_DIR"          \
     -DBUILD_TESTS=OFF                           \
     "$MAYBE_USE_STATIC_DEPS"                    \
@@ -440,7 +447,8 @@ function setup_mvfst() {
 
 
   cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo       \
-    -DCMAKE_PREFIX_PATH="$DEPS_DIR"             \
+    -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH_FOR_BUILD"             \
+    "${GLOG_CMAKE_ARGS[@]}"                       \
     -DCMAKE_INSTALL_PREFIX="$DEPS_DIR"          \
     -DBUILD_TESTS=OFF                           \
     "$MAYBE_USE_STATIC_DEPS"                    \
@@ -526,6 +534,56 @@ BWD=$(pwd)
 DEPS_DIR=$BWD/deps
 mkdir -p "$DEPS_DIR"
 
+# Use the externally installed glog 0.6.0 build whose source revision and
+# ABI were verified against the dependency revision used by this project.
+GLOG_ROOT="/home/http/FCGI_ADSERVER/Build/glog-0.6.0/install"
+GLOG_INCLUDE="$GLOG_ROOT/include"
+GLOG_LIBRARY="$GLOG_ROOT/lib/libglog.a"
+GLOG_CMAKE="$GLOG_ROOT/lib/cmake/glog"
+
+if [ ! -f "$GLOG_INCLUDE/glog/logging.h" ]; then
+  echo -e "${COLOR_RED}[ ERROR ] glog headers not found: $GLOG_INCLUDE/glog/logging.h ${COLOR_OFF}"
+  exit 1
+fi
+
+if [ ! -f "$GLOG_LIBRARY" ]; then
+  echo -e "${COLOR_RED}[ ERROR ] glog library not found: $GLOG_LIBRARY ${COLOR_OFF}"
+  exit 1
+fi
+
+if [ ! -f "$GLOG_CMAKE/glog-config.cmake" ]; then
+  echo -e "${COLOR_RED}[ ERROR ] glog CMake config not found: $GLOG_CMAKE/glog-config.cmake ${COLOR_OFF}"
+  exit 1
+fi
+
+# Verify the expected glog ABI before compiling any dependencies.
+if ! nm -C --defined-only "$GLOG_LIBRARY" 2>/dev/null | \
+    grep -Fq 'google::InitVLOG3__(google::SiteFlag*, int*, char const*, int)'; then
+  echo -e "${COLOR_RED}[ ERROR ] glog library does not export the expected InitVLOG3 ABI ${COLOR_OFF}"
+  exit 1
+fi
+
+# Prefer this glog installation for CMake package discovery, headers,
+# libraries, and pkg-config. Keep DEPS_DIR available for other dependencies.
+export CMAKE_PREFIX_PATH="$GLOG_ROOT:$DEPS_DIR${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+export CMAKE_INCLUDE_PATH="$GLOG_INCLUDE${CMAKE_INCLUDE_PATH:+:$CMAKE_INCLUDE_PATH}"
+export CMAKE_LIBRARY_PATH="$GLOG_ROOT/lib${CMAKE_LIBRARY_PATH:+:$CMAKE_LIBRARY_PATH}"
+export CPATH="$GLOG_INCLUDE${CPATH:+:$CPATH}"
+export LIBRARY_PATH="$GLOG_ROOT/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+export PKG_CONFIG_PATH="$GLOG_ROOT/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+
+# Explicit CMake package selection; pass this to each CMake configuration.
+GLOG_CMAKE_ARGS=(
+  "-Dglog_DIR=$GLOG_CMAKE"
+  "-DCMAKE_INCLUDE_PATH=$GLOG_INCLUDE"
+  "-DCMAKE_LIBRARY_PATH=$GLOG_ROOT/lib"
+)
+
+# CMake's CMAKE_PREFIX_PATH argument is a semicolon-separated list.
+CMAKE_PREFIX_PATH_FOR_BUILD="$GLOG_ROOT;$DEPS_DIR"
+
+echo -e "${COLOR_GREEN}[ INFO ] Using verified glog: $GLOG_ROOT ${COLOR_OFF}"
+
 # Must execute from the directory containing this script
 cd "$(dirname "$0")"
 
@@ -564,7 +622,8 @@ fi
 cd "$BWD" || exit
 cmake                                     \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo       \
-  -DCMAKE_PREFIX_PATH="$DEPS_DIR"         \
+  -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH_FOR_BUILD"         \
+  "${GLOG_CMAKE_ARGS[@]}"                       \
   -DCMAKE_INSTALL_PREFIX="$PREFIX"        \
   "$MAYBE_BUILD_TESTS"                    \
   "$MAYBE_BUILD_FUZZERS"                  \
@@ -577,3 +636,6 @@ cmake                                     \
 make -j "$JOBS"
 echo -e "${COLOR_GREEN}Proxygen build is complete. To run unit test: \
   cd _build/ && make test ${COLOR_OFF}"
+
+
+
