@@ -6,7 +6,6 @@ root@va1ads392:/home/http/FCGI_ADSERVER/Build/proxygen-v2026_11_16/proxygen# cat
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-## Dependency-reuse variant: build Proxygen using the already-built _build/deps.
 ## Run this script to build proxygen and run the tests. If you want to
 ## install proxygen to use in another C++ project on this machine, run
 ## the sibling file `reinstall.sh`.
@@ -464,8 +463,8 @@ function setup_mvfst() {
 
 # Parse args
 JOBS=8
-INSTALL_DEPENDENCIES=false
-FETCH_DEPENDENCIES=false
+INSTALL_DEPENDENCIES=true
+FETCH_DEPENDENCIES=true
 PREFIX=""
 COMPILER_FLAGS=""
 PROXY_SERVER_HOST=""
@@ -592,16 +591,13 @@ if [ -n "$PROXY_SERVER_HOST" ]; then
     export https_proxy=http://$PROXY_SERVER_HOST:$PROXY_SERVER_PORT
     export http_proxy=http://$PROXY_SERVER_HOST:$PROXY_SERVER_PORT
 fi
-# Dependencies are already built and installed under this existing _build/deps.
-# Intentionally do not call setup_fmt/setup_googletest/setup_zstd/setup_folly/
-# setup_fizz/setup_wangle/setup_mvfst: this script only configures and builds Proxygen.
-if [ ! -d "$DEPS_DIR" ]; then
-  echo -e "${COLOR_RED}[ ERROR ] Existing dependency directory not found: $DEPS_DIR ${COLOR_OFF}"
-  echo -e "${COLOR_RED}[ ERROR ] Run the dependency build once before using this script. ${COLOR_OFF}"
-  exit 1
-fi
-
-echo -e "${COLOR_GREEN}[ INFO ] Skipping dependency rebuild; reusing: $DEPS_DIR ${COLOR_OFF}"
+setup_fmt
+setup_googletest
+setup_zstd
+setup_folly
+setup_fizz
+setup_wangle
+setup_mvfst
 
 MAYBE_BUILD_FUZZERS=""
 MAYBE_USE_STATIC_DEPS=""
@@ -640,3 +636,6 @@ cmake                                     \
 make -j "$JOBS"
 echo -e "${COLOR_GREEN}Proxygen build is complete. To run unit test: \
   cd _build/ && make test ${COLOR_OFF}"
+
+
+
